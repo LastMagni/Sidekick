@@ -1,0 +1,14 @@
+# Keep session links, task history, checkpoints, locks and archives on this machine.
+/.ai/*
+!/.ai/board.example.json
+!/.ai/file-policy.json
+/HANDOFF.md
+.codex/
+.agents/
+.env
+.env.*
+*.log
+node_modules/
+coverage/
+dist/
+build/

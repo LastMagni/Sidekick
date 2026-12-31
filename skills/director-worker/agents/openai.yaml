@@ -1,0 +1,4 @@
+interface:
+  display_name: "Sidekick"
+  short_description: "Plan, assign and review work across Codex sessions"
+  default_prompt: "Use $director-worker to decide how to handle this task and recommend roles, dependencies and verification steps."
