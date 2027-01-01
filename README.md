@@ -25,7 +25,7 @@ Suppose two Workers can implement separate modules, but both need the same edito
 
 Sidekick runs on Node.js and uses the local filesystem and Git CLI. It requires no background service or third-party npm dependencies.
 
-[Quick start](#quick-start) · [Workflow](#run-a-task) · [Build resources](#share-build-and-test-resources) · [Recovery](#recover-one-file) · [Handoffs](#change-directors) · [Reference](#project-map) · [License](#license)
+[Quick start](#quick-start) · [Upgrade](#upgrade-from-020) · [Workflow](#run-a-task) · [Build resources](#share-build-and-test-resources) · [Recovery](#recover-one-file) · [Handoffs](#change-directors) · [Reference](#project-map) · [License](#license)
 
 ## Quick start
 
@@ -33,7 +33,7 @@ Use Node.js 22.19 or later. Git is needed for repository checkpoints and the ful
 
 ### Install once
 
-Use a trusted Sidekick checkout. These commands install the local CLI and a separate Codex skill. On Windows, use `npm.cmd` and `sidekick.cmd` if PowerShell blocks script shims.
+From the root of a trusted Sidekick checkout, install the CLI and the Codex skill once per user. On Windows, use `npm.cmd` and `sidekick.cmd` if PowerShell blocks script shims.
 
 ```sh
 npm install --global --install-links --ignore-scripts --no-audit --no-fund .
@@ -42,9 +42,23 @@ sidekick install-skill --dry-run
 sidekick install-skill
 ```
 
-The [Sidekick skill](skills/sidekick/SKILL.md) installs under `$CODEX_HOME/skills/sidekick` (default `~/.codex/skills/sidekick`). A matching installation is a no-op. If a different version exists, compare it with the bundled skill and preserve any customization before updating. npm installation alone leaves Codex settings and skills untouched.
+The [Sidekick skill](skills/sidekick/SKILL.md) installs under `$CODEX_HOME/skills/sidekick` (default `~/.codex/skills/sidekick`). A matching installation is a no-op. npm installation alone leaves Codex settings and skills untouched.
 
 You can also use `node /path/to/Sidekick/tools/sidekick.mjs` in place of `sidekick` without a global installation. The original `node tools/board.mjs` and `node tools/queue.mjs` entry points target the checkout that contains them.
+
+### Upgrade from 0.2.0
+
+Finish active assignments first. Preserve the board, links, recovery copies and any local edits. Review the new source and repeat the npm install command above from the Sidekick checkout. Then run the following checks.
+
+```sh
+sidekick --version
+sidekick install-skill --update --dry-run
+sidekick install-skill --update
+```
+
+Version 0.3.0 recognizes the original 0.2.0 skill under either LF or CRLF line endings. The update stops if it finds a customized or linked file. Compare custom instructions with the [bundled skill](skills/sidekick/SKILL.md) before merging them. Keep existing boards and file policies in place. Check older aliases against the [connection rules](#connect-live-sessions) before resuming work.
+
+This release adds standard input for task JSON, an explicit way to link a successor during a pause, and checkpoint checks at review and approval. A failed review now requires a new version. The queue rejects unknown task fields, ambiguous file scopes and private state tracked by Git.
 
 ### Inspect and set up a project
 
@@ -76,6 +90,8 @@ On a fresh policy, setup selects presets from root entries. Python uses `pyproje
 | `blocked` | Resolve the failed checks and preserve existing work. |
 
 A blocked diagnostic exits with 1. Other states exit with 0 unless `--strict` is set, in which case incomplete readiness exits with 2. Use `sidekick doctor --director --scan --strict` for a local readiness check. The CLI cannot verify a live application's project membership, message delivery or Worker availability.
+
+A coverage warning means Git now tracks files that a saved policy excludes. The warning preserves the policy and reports the number of paths in `excludedTracked`. Review those paths before relying on the scan. Use `--director --scan` to check live bindings, Git checkpoints and stored originals together. Workers can inspect the shared local board without opening the private links. Keep both files out of Git.
 
 ### Initialize without changing instructions
 
@@ -142,7 +158,7 @@ Provide a private JSON stream with the following shape. Replace the placeholders
 {"projectId":"<verified project>","workers":{"A":"<first worker>","B":"<second worker>"}}
 ```
 
-On an idle, active board, the current Director can add aliases with the same project ID. Existing aliases and previous Director links are preserved. Optionally include a `directors` map for a verified future successor. Adding a link never transfers a role. Use the [handoff procedure](#change-directors) for that. A repeat with the same values leaves the private file unchanged. Missing links on a board with previous work require reconciliation. Check the original project before restoring any missing identity.
+On an idle, active board, the current Director can add aliases with the same project ID. Use unique aliases without whitespace or leading dashes. Avoid the reserved names `constructor`, `prototype` and `__proto__`. Existing aliases and previous Director links are preserved. Optionally include a `directors` map for a verified future successor. Adding a link never transfers a role. Use the [handoff procedure](#change-directors) for that. A repeat with the same values leaves the private file unchanged. Missing links on a board with previous work require reconciliation. Check the original project before restoring any missing identity.
 
 The command serializes updates with the board lock, checks Git privacy and replaces only the local links file after validation. It prints change status and counts. If a save is interrupted, preserve both `.ai/local/sessions.json` and `.ai/local/sessions.json.tmp` if present, verify the original identities and resolve the interruption before continuing.
 
@@ -154,7 +170,7 @@ These checks guard against mistakes in a shared workspace. Anyone who can edit t
 
 ### 1. Register the work
 
-The Director uses `sidekick queue` for changes and `sidekick board` for inspection. The following PowerShell 7.3+ example gives two Workers sequential tasks on the same file. Adapt the examples to your workspace. The queue accepts either one object or an array.
+The Director uses `sidekick queue` for changes and `sidekick board` for inspection. Both commands accept `--help` outside a project. The following PowerShell 7.3+ example gives two Workers sequential tasks on the same file. Adapt the examples to your workspace. The queue accepts either one object or an array.
 
 ```powershell
 $requests = @'
@@ -173,11 +189,13 @@ $requests = @'
   }
 ]
 '@
-sidekick queue enqueue D1 $requests
+$requests | sidekick queue enqueue D1 --stdin
 sidekick board workers
 ```
 
-On an idle board with both Workers linked, T100 becomes `assigned` and T101 remains `queued`. The CLI manages states, proofs, results and reasons. Supply project-relative file paths. Empty `writes` means read-only. List every input that must remain stable in `reads`.
+On an idle board with both Workers linked, T100 becomes `assigned` and T101 remains `queued`. The CLI manages states, proofs, results and reasons. Use only `id`, `version`, `worker`, `goal`, `acceptance`, `writes` and the optional `reads`, `dependsOn` and `resources`. Supply project-relative file paths. Empty `writes` means read-only. List every input that must remain stable in `reads`.
+
+The CLI accepts a single JSON argument or a UTF-8 stream. Prefer the pipeline above on Windows, where command wrappers can alter quotes. Keep private identifiers out of all task fields. A file path cannot also be a directory for another unfinished task. For example, `reports` and `reports/log.txt` cannot both be file claims.
 
 - **Dependencies.** Each ID in `dependsOn` resolves to its latest version. It must reach `done` before promotion. References can point forward in the batch. The queue rejects missing, duplicate, circular and self references. Declare a dependency even if an earlier output already exists.
 - **Scheduling.** A task waiting for a prerequisite or a missing input cannot reserve a Worker, file or resource. Other conflicting requests retain queue order. When a link disappears during a wait, prior approvals stand. Restore the verified link and run `sidekick queue promote D1`.
@@ -222,8 +240,8 @@ Completing T100 records its result and can assign T101 in the same save. Check t
 ### 3. Handle interruptions and revisions
 
 - **Uncertain delivery.** Run `sidekick queue block D1 T100 1 A 'Checking delivery'`. Check the host application. Avoid resending on a timeout. After resolving the issue, `sidekick queue unblock D1 T100 1 A` returns to the prior state where permitted.
-- **Confirmed failure.** Record the reason with `sidekick queue fail D1 T100 1 A 'One assertion failed, exit 1'`. Check whether the Worker has stopped. A failed command alone cannot establish that.
-- **Changed requirements.** For a queued, reviewed or blocked task, preserve work and confirm any previous execution has ended. Run `sidekick queue revise D1 T100 1 A $newRequest 'Add boundary coverage'`. Pass the complete next request with the same ID, version incremented by one, owner, scope, dependencies, resources, goal and acceptance criteria. Queue position is preserved and proofs are renewed. Without a reason, the previous block reason or null is recorded.
+- **Confirmed failure.** Record the reason with `sidekick queue fail D1 T100 1 A 'One assertion failed, exit 1'`. Check whether the Worker has stopped. A failed command alone cannot establish that. A confirmed failure during review invalidates that review. Use `revise` to submit a new version.
+- **Changed requirements.** For a queued, reviewed or blocked task, preserve work and confirm any previous execution has ended. Run `$newRequest | sidekick queue revise D1 T100 1 A --stdin 'Add boundary coverage'`. Pass the complete next request with the same ID, version incremented by one, owner, scope, dependencies, resources, goal and acceptance criteria. Queue position is preserved and proofs are renewed. Without a reason, the previous block reason or null is recorded.
 - **Cancellation.** Only an unsent queued request can be cancelled with `sidekick queue cancel-task D1 T101 1 B 'Requirement withdrawn'`. Dependents keep waiting until revised or cancelled. The separate `cancel` command concerns handoffs.
 
 Enqueueing, revising, cancelling a queued task, completing work and releasing resources all trigger a scheduling pass. After supplying a missing input, run `promote` to reevaluate the queue.
@@ -315,7 +333,7 @@ Worker and resource queries use file names to check waiting inputs. Blocking and
 
 ## Recover one file
 
-At assignment, including promotion from the queue, Sidekick records a checkpoint with Git HEAD, branch, status counts, index state for outputs, file hashes and policy. It rechecks the Git baseline and stored originals at start confirmation. Check access with `sidekick board git-status`. If Git refuses access, run in the verified repository owner's environment without bypassing ownership checks or changing session identity. A repository without a commit has a null HEAD. Outside Git the summary is null and local file recovery still works.
+At assignment, including promotion from the queue, Sidekick records a checkpoint with Git HEAD, branch, status counts, index state for outputs, file hashes and policy. At start confirmation, review and approval, Sidekick rechecks HEAD, branch, output index entries and stored originals. A changed checkpoint halts approval. Inspect the working files and staged changes, preserve them and revise the task if the baseline must change. Staging an unrelated file alone does not change the output checkpoint. Check access with `sidekick board git-status`. If Git refuses access, run in the verified repository owner's environment without bypassing ownership checks or changing session identity. A repository without a commit has a null HEAD. Outside Git the summary is null and local file recovery still works.
 
 **The original is the working file at assignment.** It may include unstaged changes, edits made after staging or an untracked file. An absent file is recorded as absent. Sidekick saves existing outputs by digest in `.ai/local/recovery/`. These local copies and quarantine files persist. A copy of the board alone cannot reconstruct them.
 
@@ -347,9 +365,15 @@ If an intermediate state cannot be reconciled, preserve all evidence and prevent
 ## Change Directors
 
 1. With user authorization, the outgoing Director runs `sidekick queue pause D1 D2`. New assignments and approvals stop. Workers may continue running. Check their actual replies and uncommitted changes. For a simple pause use `pause D1` followed later by `resume D1`.
-2. Update and reread local `HANDOFF.md`. Record the request, decisions, open questions, task versions, evidence gaps, restrictions and first action. Keep transcripts and credentials out.
-3. The successor verifies the user's choice and the outgoing Director's pause, checks application state and adds the new alias without replacing existing links. Run `sidekick queue takeover D2 D1` in the new session. Confirm that ownership changed, tasks remain intact and the board is still paused. Resume with `sidekick queue resume D2`. Before takeover, `cancel D1 D2` withdraws the nomination and leaves the board paused.
-4. When records are missing, reconcile the board with actual files and sessions. Hold paths with uncertain writers and report any remaining gaps. Rebuild links locally on a different machine.
+2. If D2 needs a link, the **outgoing D1** verifies the new session in the host. From D1, preview `sidekick connect D1 --stdin --dry-run` and then run `sidekick connect D1 --stdin` with the same private input. While paused, D1 can add only the nominated successor. Use the existing project ID and a single Director entry, with no Workers.
+
+   ```json
+   {"projectId":"<verified project>","directors":{"D2":"<verified successor>"}}
+   ```
+
+3. Confirm the pause, existing assignments, resource reservations and file baseline. Update and reread local `HANDOFF.md`. Record the request, decisions, open questions, task versions, evidence gaps, restrictions and first action. Keep transcripts and credentials out.
+4. D2 verifies the user's choice, the outgoing Director's pause and actual session state. In D2, run `sidekick queue takeover D2 D1`. Confirm the new Director, unchanged tasks and paused board. Resume separately with `sidekick queue resume D2`. Before takeover, D1 can withdraw the nomination with `sidekick queue cancel D1 D2`.
+5. A missing or inconsistent original connection needs manual reconciliation. Preserve local evidence, check actual sessions and avoid dispatch until the original links are verified.
 
 ### Recover an interrupted save
 

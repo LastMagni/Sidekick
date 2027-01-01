@@ -13,10 +13,16 @@ export function protectedPath(key) {
     fixed.has(part) || /^\.env(?:\.|$)/.test(part) || part.endsWith('.log'));
 }
 
+// Apply the same portable file names to scheduling, policy and recovery.
+export function validPart(part) {
+  return !!part && !/[. ]$|[<>:"|?*\x00-\x1f]/u.test(part) &&
+    !/^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9\u00b9\u00b2\u00b3])(?:\.|$)/i.test(part);
+}
+
 function ruleKey(path) {
   if (typeof path !== 'string') throw new Error('File policy paths must be strings.');
   const key = pathKey(path);
-  if (key.split('/').some(part => !part || /[. ]$|[<>:"|?*\x00-\x1f]/u.test(part)) || protectedPath(key)) {
+  if (!key.split('/').every(validPart) || protectedPath(key)) {
     throw new Error('Use project-relative paths outside protected locations in the file policy.');
   }
   return key;

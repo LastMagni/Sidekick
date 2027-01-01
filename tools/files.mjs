@@ -43,11 +43,15 @@ function listFiles(root, boardPath, policy) {
   const controls = boardPath && new Set([boardPath, boardPath + '.tmp', boardPath + '.lock',
     join(dirname(boardPath), 'local')]);
   function visit(dir, prefix) {
+    const entries = new Set();
     for (const item of readdirSync(dir, { withFileTypes: true })) {
       const name = prefix + item.name;
       if (excluded(name, policy) && (item.isFile() || !hasIncludedChild(name, policy))) continue;
       const path = join(dir, item.name);
       if (controls?.has(path)) continue;
+      const key = pathKey(item.name);
+      if (entries.has(key)) throw new Error(`Duplicate path after normalization: ${name}`);
+      entries.add(key);
       if (item.isSymbolicLink()) throw new Error(`Cannot scan a linked path: ${name}`);
       if (item.isDirectory()) visit(path, name + '/');
       else if (item.isFile()) names.push(name);

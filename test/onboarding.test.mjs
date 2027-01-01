@@ -254,6 +254,189 @@ test('skill installation works outside a project and preserves customized skills
   assert.equal(JSON.parse(run(['install-skill'])).changed, false);
   put(skill, 'project-specific version');
   run(['install-skill'], { status: 1 });
+  for (const flags of [['--update'], ['--update', '--dry-run']]) {
+    assert.match(run(['install-skill', ...flags], { status: 1 }), /Preserve/);
+  }
   assert.equal(read(skill), 'project-specific version');
   assert.ok(!existsSync(path('.ai')));
+});
+
+test('a paused Director can link only the named successor without reassigning live work', t => {
+  const { run, connect, read, path, doctor } = fixture(t);
+  const next = 'simulated-successor';
+  const payload = { projectId: workspace, directors: { D2: next } };
+  const as = (actor, args, status = 0) => run(['queue', ...args], { actor, status });
+  run(['setup']);
+  connect();
+  as(lead, ['enqueue', 'D1', JSON.stringify({
+    id: 'T1', version: 1, worker: 'A', writes: [], resources: ['editor'], goal: 'Check', acceptance: 'Pass',
+  })]);
+  const links = read(local);
+  as(lead, ['pause', 'D1', 'A'], 1);
+  as(lead, ['pause', 'D1', 'D2']);
+  const paused = read(board);
+  const request = ['connect', 'D1', '--stdin'];
+  assert.equal(JSON.parse(connect(payload, 0, lead, '--dry-run')).changed, true);
+  assert.equal(read(local), links);
+  for (const body of [
+    { projectId: workspace }, { ...payload, workers: { B: second } },
+    { ...payload, directors: { D3: second } }, { ...payload, directors: { D2: next, D3: second } },
+    { ...payload, projectId: 'other-project' }, { ...payload, directors: { D2: first } },
+  ]) connect(body, 1);
+  run(request, { input: JSON.stringify(payload), actor: next, status: 1 });
+  as(next, ['takeover', 'D2', 'D1'], 1);
+  assert.equal(read(local), links);
+  assert.equal(JSON.parse(connect(payload)).changed, true);
+  assert.equal(JSON.parse(connect(payload)).changed, false);
+  assert.equal(read(board), paused);
+  const old = JSON.parse(links);
+  assert.deepEqual(JSON.parse(read(local)), { ...old, directors: { ...old.directors, D2: next } });
+  connect({ ...payload, directors: { D2: second } }, 1);
+  as(next, ['takeover', 'D2', 'D1']);
+  as(lead, ['resume', 'D1'], 1);
+  assert.equal(JSON.parse(read(board)).mode, 'paused');
+  as(next, ['resume', 'D2']);
+  const active = JSON.parse(read(board));
+  assert.deepEqual(active.tasks, JSON.parse(paused).tasks);
+  assert.deepEqual(active.fileHashes, JSON.parse(paused).fileHashes);
+  assert.equal(active.director, 'D2');
+  assert.equal(doctor(['--director', '--scan', '--strict'], 0, next).status, 'ready');
+  assert.ok(!read(board).includes(next));
+  assert.ok(!existsSync(path(board + '.lock')));
+});
+
+test('setup rejects Director aliases that connect cannot bind', t => {
+  const { run, path } = fixture(t);
+  for (const name of ['two roles', 'to\tgether', '__proto__', 'prototype', 'constructor']) {
+    run(['setup', '--director', name], { status: 1 });
+    assert.ok(!existsSync(path('.ai')));
+  }
+});
+
+test('doctor catches lost active bindings and queue writes preserve pending links', t => {
+  const { run, connect, read, put, doctor, path } = fixture(t);
+  run(['setup']);
+  connect();
+  const task = { id: 'T1', version: 1, worker: 'A', writes: [], goal: 'Check', acceptance: 'Pass' };
+  run(['queue', 'enqueue', 'D1', JSON.stringify(task)], { actor: lead });
+  const initial = read(board);
+  put(local + '.tmp', 'unfinished');
+  run(['queue', 'sent', 'D1', 'T1', '1', 'A'], { actor: lead, status: 1 });
+  assert.equal(read(board), initial);
+  assert.equal(read(local + '.tmp'), 'unfinished');
+  rmSync(path(local + '.tmp'));
+  const damaged = JSON.parse(initial);
+  delete damaged.tasks[0].workerBinding;
+  put(board, damaged);
+  assert.equal(doctor(['--director', '--scan', '--strict'], 1, lead).status, 'blocked');
+  assert.deepEqual(JSON.parse(read(board)), damaged);
+});
+
+test('queue reads multiline JSON from standard input for enqueue and revise without exposing bad input', t => {
+  const { run, connect, read } = fixture(t);
+  run(['setup']);
+  connect();
+  const args = ['queue', 'enqueue', 'D1'];
+  const request = { id: 'T1', version: 1, worker: 'A', writes: [], reads: ['future'],
+    goal: 'Check "future" input', acceptance: 'Check both spaces and quotes' };
+  const input = '\uFEFF' + JSON.stringify([request], null, 2) + '\r\n';
+  const before = read(board);
+  for (const bad of ['', '{private-text', '{"id":']) {
+    const error = run([...args, '--stdin'], { actor: lead, input: bad, status: 1 });
+    assert.match(error, /Invalid task JSON/);
+    assert.ok(!error.includes('private-text'));
+    assert.equal(read(board), before);
+  }
+  run([...args, '--stdin'], { actor: lead, input });
+  assert.deepEqual(JSON.parse(read(board)).tasks[0], { ...request, status: 'queued' });
+  run(['queue', 'revise', 'D1', 'T1', '1', 'A', '--stdin', 'New scope'], {
+    actor: lead, input: JSON.stringify({ ...request, reads: [], version: 2 }),
+  });
+  const next = JSON.parse(read(board));
+  assert.equal(next.tasks[0].version, 2);
+  assert.equal(next.tasks[0].status, 'assigned');
+  assert.equal(next.history.at(-1).reason, 'New scope');
+});
+
+test('diagnostics, review and approval agree on an index change after verification', t => {
+  const { run, put, read, git, doctor, connect } = fixture(t);
+  git('init', '--quiet');
+  put('sample', 'before');
+  git('add', '--', 'sample');
+  run(['setup']);
+  connect();
+  const payload = { id: 'T1', version: 1, worker: 'A', writes: ['sample'], goal: 'Change', acceptance: 'Check' };
+  const identity = ['T1', '1', 'A'];
+  const action = (command, ...values) => run(['queue', command, 'D1', ...identity, ...values], { actor: lead });
+  const proof = (phase, ...args) => run(['board', phase, ...identity, ...args], { actor: first }).split(' | ').at(-1);
+  run(['queue', 'enqueue', 'D1', JSON.stringify(payload)], { actor: lead });
+  action('sent');
+  action('running');
+  action('started', proof('start'));
+  put('sample', 'after');
+  action('review', proof('verify', proof('snapshot')));
+  const before = read(board);
+  git('add', '--', 'sample');
+  const diagnostic = doctor(['--director', '--scan', '--strict'], 1, lead);
+  assert.equal(diagnostic.status, 'blocked');
+  assert.ok(diagnostic.checks.some(c => c.name === 'checkpoint' && c.status === 'error'));
+  run(['board', 'review', 'D1', ...identity], { actor: lead, status: 1 });
+  run(['queue', 'complete', 'D1', ...identity, 'Checked'], { actor: lead, status: 1 });
+  assert.equal(read(board), before);
+});
+
+test('an existing policy warns when Git starts tracking an excluded deliverable', t => {
+  const { run, put, git, doctor } = fixture(t);
+  git('init', '--quiet');
+  run(['setup']);
+  put('dist/manual', 'source');
+  git('add', '--', 'dist/manual');
+  const report = doctor(['--scan']);
+  assert.ok(report.checks.some(c => c.name === 'coverage' && c.status === 'warning'));
+  assert.equal(report.excludedTracked, 1);
+});
+
+test('a skill refresh is idempotent and cannot replace a linked skill file', t => {
+  const { run, read, path } = fixture(t);
+  const file = 'codex-home/skills/sidekick/SKILL.md';
+  const options = ['install-skill', '--update'];
+  assert.equal(JSON.parse(run([...options, '--dry-run'])).changed, true);
+  assert.equal(JSON.parse(run(options)).changed, true);
+  const installed = read(file);
+  assert.equal(JSON.parse(run(options)).changed, false);
+  linkSync(path(file), path('shared-copy'));
+  run(options, { status: 1 });
+  assert.equal(read('shared-copy'), installed);
+  assert.equal(read(file), installed);
+});
+
+test('damaged board input and invalid requests do not print private fragments', t => {
+  const { run, connect, put, read } = fixture(t);
+  run(['setup']);
+  connect();
+  const saved = read(board);
+  const request = { id: first, version: -1, worker: 'A', writes: [], goal: 'Inspect', acceptance: 'Pass' };
+  const error = run(['queue', 'enqueue', 'D1', JSON.stringify(request)], { actor: lead, status: 1 });
+  assert.match(error, /session ID/);
+  assert.equal(read(board), saved);
+  for (const text of ['private-example', '{"broken": private-example}']) {
+    put(board, text);
+    for (const args of [['board'], ['queue', 'pause', 'D1']]) {
+      const response = run(args, { actor: lead, status: 1 });
+      assert.match(response, /board JSON/);
+      assert.ok(!response.includes('private-'));
+      assert.equal(read(board), text);
+    }
+  }
+});
+
+test('queue and board help work without a board and explain handoff argument order', t => {
+  const { root, run } = fixture(t);
+  const queue = run(['queue']);
+  assert.equal(queue, run(['queue', '--help']));
+  assert.match(queue, /pause DIRECTOR \[SUCCESSOR\]/);
+  assert.match(queue, /takeover SUCCESSOR DIRECTOR/);
+  assert.match(queue, /resume DIRECTOR/);
+  assert.match(run(['board', '--help']), /verify ID VERSION WORKER SNAPSHOT/);
+  assert.deepEqual(readdirSync(root), []);
 });

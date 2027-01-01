@@ -5,25 +5,9 @@ import { join } from 'node:path';
 import { withBoardLock } from './board-lock.mjs';
 import { checkPath, currentBoard, checkTrackedFiles, ignorePlan, projectRoot } from './init.mjs';
 import { readPolicy } from './file-policy.mjs';
-import { checkSession, protectSessionIds } from './session.mjs';
+import { checkSession, protectSessionIds, validAlias, validateLinks } from './session.mjs';
 
 const record = value => !!value && typeof value === 'object' && !Array.isArray(value);
-const token = value => typeof value === 'string' && value.length > 0 && !/[\s\x00-\x1f\x7f]/u.test(value);
-const alias = name => token(name) && !['__proto__', 'constructor', 'prototype'].includes(name);
-
-export function validateLinks(links) {
-  if (!record(links) || !token(links.projectId) || !record(links.directors) || !record(links.workers) ||
-      Object.keys(links).some(k => !['projectId', 'directors', 'workers'].includes(k))) {
-    throw new Error('Check the local project, Director and Worker link structure.');
-  }
-  const pairs = [...Object.entries(links.directors), ...Object.entries(links.workers)];
-  if (pairs.some(([key, id]) => !alias(key) || !token(id) || id === links.projectId) ||
-      new Set(pairs.map(([key]) => key)).size !== pairs.length) {
-    throw new Error('Check link aliases, roles and identifiers.');
-  }
-  protectSessionIds(links, pairs.map(([name]) => name));
-}
-
 export function parseLinks(input) {
   try {
     return JSON.parse(input);
@@ -70,8 +54,8 @@ export function connectProject(directory, director, input, dryRun = false) {
   const { projectId, workers = {}, directors = {} } = input;
   validateLinks({ projectId, workers, directors });
   const actor = process.env.CODEX_THREAD_ID;
-  if (!token(actor)) throw new Error('Cannot identify the current session.');
-  if (!alias(director)) throw new Error('Expected a Director alias.');
+  if (!actor) throw new Error('Cannot identify the current session.');
+  if (!validAlias(director)) throw new Error('Expected a Director alias.');
   const boardPath = join(root, '.ai', 'board.json');
   const file = join(root, '.ai', 'local', 'sessions.json');
   if (!checkPath(boardPath) || !checkPath(join(root, '.ai', 'local'), true)) {
@@ -79,9 +63,15 @@ export function connectProject(directory, director, input, dryRun = false) {
   }
   const inspect = () => {
     const board = currentBoard(boardPath);
-    if ((dryRun && lstatSync(boardPath + '.lock', { throwIfNoEntry: false })) ||
-        !board || board.director !== director || board.mode !== 'active' || board.pendingRestore ||
-        board.fileHashes || board.tasks.some(t => !['done', 'cancelled'].includes(t.status)) ||
+    // The outgoing Director can add exactly the nominated successor during a
+    // pause. Binding an alias never resumes work or transfers the role.
+    const handoff = board?.mode === 'paused' && board.successor &&
+      Object.keys(directors).length === 1 && Object.hasOwn(directors, board.successor) &&
+      !Object.keys(workers).length;
+    const idle = board?.mode === 'active' && !board.fileHashes &&
+      board.tasks.every(t => ['done', 'cancelled'].includes(t.status));
+    if (!board || board.director !== director || board.pendingRestore || (!idle && !handoff) ||
+        (dryRun && lstatSync(boardPath + '.lock', { throwIfNoEntry: false })) ||
         lstatSync(boardPath + '.tmp', { throwIfNoEntry: false }) ||
         lstatSync(file + '.tmp', { throwIfNoEntry: false })) {
       throw new Error('Check the board, unfinished work and pending saves before connecting.');
@@ -91,16 +81,14 @@ export function connectProject(directory, director, input, dryRun = false) {
       throw new Error('Finish setup and check Git privacy before connecting.');
     }
     const original = checkPath(file) ? readFileSync(file) : null;
-    if (!original && (board.tasks.length || board.history?.length ||
+    if (!original && (handoff || board.tasks.length || board.history?.length ||
         lstatSync(join(root, '.ai', 'local', 'recovery'), { throwIfNoEntry: false }))) {
       throw new Error('Existing work has no links. Reconcile the original links before proceeding.');
     }
     const saved = original ? parseLinks(original) : { projectId, directors: { [director]: actor }, workers: {} };
-    validateLinks(saved);
     checkSession(saved, director, actor);
     if (saved.projectId !== projectId) throw new Error('This board belongs to another project.');
     const links = { projectId, directors: merge(saved.directors, directors), workers: merge(saved.workers, workers) };
-    validateLinks(links);
     checkSession(links, director, actor);
     protectSessionIds(links, board);
     const changed = !original || JSON.stringify(saved.directors) !== JSON.stringify(links.directors) ||

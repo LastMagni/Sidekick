@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { validPart } from './file-policy.mjs';
 import { indexWorkers } from './workers.mjs';
 import { checkLinkedWorker, checkWorker, requireSession } from './session.mjs';
 import { checkFiles, pathKey, scanWorkspaceParallel, workerProof, workspaceInputs, workspaceRoot } from './files.mjs';
 import { queryHistory, validateHistory } from './history.mjs';
-import { gitState } from './checkpoint.mjs';
+import { checkedGitState, gitState, verifyCheckpoint } from './checkpoint.mjs';
 
 const states = new Set(['queued', 'assigned', 'sent', 'running', 'review', 'blocked', 'done', 'cancelled']);
 const hasText = value => typeof value === 'string' && value.trim() !== '';
@@ -19,7 +20,7 @@ export function fileKey(path, access = 'write') {
   requireThat(hasText(path), 'Empty file path');
   const key = pathKey(path);
   for (const part of key.split('/')) {
-    requireThat(part && !/[. ]$|[<>:"|?*\x00-\x1f]/u.test(part), `Invalid relative path: ${path}`);
+    requireThat(validPart(part), `Invalid relative path: ${path}`);
   }
   const restricted = access === 'read'
     ? /^(?:\.git|\.ai\/local)(?:\/|$)/u
@@ -27,6 +28,21 @@ export function fileKey(path, access = 'write') {
   requireThat(!restricted.test(key),
     `Director-managed path: ${path}`);
   return key;
+}
+
+// Scope entries are files. Claims such as "out" and "out/log" cannot
+// coexist, even if neither path has been created yet.
+function checkPathKinds(task, files, directories) {
+  for (const path of [...(task.reads ?? []), ...task.writes]) {
+    const key = fileKey(path, 'read');
+    requireThat(!directories.has(key), 'Conflicting file and directory: ' + path);
+    files.add(key);
+    for (let i = key.indexOf('/'); i >= 0; i = key.indexOf('/', i + 1)) {
+      const parent = key.slice(0, i);
+      requireThat(!files.has(parent), 'Conflicting file and directory: ' + parent);
+      directories.add(parent);
+    }
+  }
 }
 
 // Report the earliest conflict and remember the first owner for subsequent requests.
@@ -118,6 +134,8 @@ function inspectBoard(board, current) {
   }
   requireThat(Array.isArray(board.tasks), 'Expected a tasks array.');
   const ids = new Set();
+  const files = new Set();
+  const directories = new Set();
   const owners = new Map();
   const readers = new Map();
   const resources = new Map();
@@ -131,6 +149,7 @@ function inspectBoard(board, current) {
     requireThat(hasText(task.goal) && hasText(status === 'done' ? task.result : task.acceptance),
       `${id} requires a goal, acceptance criteria and a result when complete.`);
     const keys = resourceKeys(task);
+    if (status !== 'done' && status !== 'cancelled') checkPathKinds(task, files, directories);
     if (status === 'done' || status === 'cancelled') {
       if (status === 'cancelled') requireThat(hasText(task.cancelReason), `${id} requires a cancellation reason.`);
       for (const file of reads) fileKey(file, 'read');
@@ -208,8 +227,17 @@ export function checkAction(board, request) {
   return task;
 }
 
+// JSON syntax errors can echo a fragment of private input.
+export function parseBoard(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error('Invalid board JSON. Preserve the file and check the last save before continuing.');
+  }
+}
+
 export async function runBoard(path, args, command = 'sidekick board') {
-  const board = JSON.parse(readFileSync(path, 'utf8'));
+  const board = parseBoard(readFileSync(path, 'utf8'));
   if (args.length === 1 && args[0] === 'git-status') {
     const root = workspaceRoot(path);
     console.log(JSON.stringify({ git: gitState(root).summary }, null, 2));
@@ -295,6 +323,7 @@ export async function runBoard(path, args, command = 'sidekick board') {
   const links = requireSession(path, director);
   const task = checkAction(board, { action, director, id, version: Number(version), worker });
   checkLinkedWorker(task, links);
+  verifyCheckpoint(path, board, task, checkedGitState(workspaceRoot(path)), action === 'dispatch');
   checkFiles(path, board, { current: await scanWorkspaceParallel(path, board) });
   const resources = task.resources?.length ? ' | exclusive resources ' + task.resources.join(', ') : '';
   console.log(`Check passed: ${action} ${id}/v${version} | ${worker} | ${task.writes.join(', ') || 'read-only'}${resources}`);

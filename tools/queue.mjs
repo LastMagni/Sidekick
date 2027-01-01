@@ -3,13 +3,13 @@ import {
 } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkAction, checkDirector, findTask, planQueue, validateBoard } from './board.mjs';
+import { checkAction, checkDirector, findTask, parseBoard, planQueue, validateBoard } from './board.mjs';
 import { lockInfo, recoverLock, withBoardLock } from './board-lock.mjs';
-import { bindAssignments, checkWorkerChanges, requireSession, protectSessionIds } from './session.mjs';
+import { bindAssignments, checkWorkerChanges, requireSession, protectSessionIds, validAlias } from './session.mjs';
 import {
-  acceptChange, scanHeldOutputs, scanWorkspace, scanWorkspaceParallel, trackUpdate, workspacePolicy,
+  acceptChange, scanHeldOutputs, scanWorkspace, scanWorkspaceParallel, trackUpdate, workspacePolicy, workspaceRoot,
 } from './files.mjs';
-import { checkpoints } from './checkpoint.mjs';
+import { checkPrivateIndex, checkpoints } from './checkpoint.mjs';
 import { recordEvent } from './history.mjs';
 import { restoreCommand } from './restore.mjs';
 
@@ -22,15 +22,22 @@ export function promote(board, director, current) {
   return { ...board, tasks };
 }
 
+const requestFields = new Set(['id', 'version', 'worker', 'goal', 'acceptance', 'reads', 'writes', 'dependsOn', 'resources']);
+
 function queuedTask(task) {
-  const reserved = ['status', 'result', 'blockedFrom', 'blockReason', 'cancelReason',
-    'startHash', 'verifiedHash', 'heldHashes', 'workerBinding', 'waitingForWorker',
-    'history', 'checkpoint', 'needsRevision', 'pendingRestore', 'resourcesReleased'];
   if (!task || typeof task !== 'object' || Array.isArray(task) ||
-      reserved.some(key => Object.hasOwn(task, key))) {
-    throw new Error('New tasks must omit status, proof and result fields.');
+      Object.keys(task).some(key => !requestFields.has(key))) {
+    throw new Error('New tasks must omit status, proof, result and other unsupported fields. Check the task schema.');
   }
   return { ...task, status: 'queued' };
+}
+
+function parseRequest(value) {
+  try {
+    return JSON.parse(value.replace(/^\uFEFF/, ''));
+  } catch {
+    throw new Error('Invalid task JSON. Check the request or use --stdin to preserve quoting.');
+  }
 }
 
 export function enqueue(board, director, request, current) {
@@ -50,7 +57,7 @@ function changeDirector(board, action, director, args) {
   const [other] = args;
   if (action === 'pause') {
     checkDirector(board, director);
-    if (args.length > 1 || (args.length && (!other.trim() || other.trim() !== other || other === director))) {
+    if (args.length > 1 || (args.length && (!validAlias(other) || other === director))) {
       throw new Error('Check the successor alias.');
     }
     return { ...board, mode: 'paused', ...(other && { successor: other }) };
@@ -89,7 +96,10 @@ function changeTask(board, action, director, args, current) {
     return replace({ ...task, status: 'review', verifiedHash: value });
   }
   if (['block', 'fail'].includes(action) && args.length === 4 && canBlock.has(task.status) && value.trim()) {
-    return replace({ ...task, status: 'blocked', blockedFrom: task.status, blockReason: value });
+    // A confirmed failed review has already consumed its verification.
+    const rejected = action === 'fail' && task.status === 'review';
+    return replace({ ...task, status: 'blocked', blockedFrom: task.status, blockReason: value,
+      ...(rejected && { needsRevision: true }) });
   }
   // Release only after checking the process has stopped. Keep files and blocked status intact.
   if (action === 'release-resources') {
@@ -99,7 +109,7 @@ function changeTask(board, action, director, args, current) {
     }
     return promote(replace({ ...task, resourcesReleased: true, needsRevision: true }), director, current);
   }
-  if (action === 'unblock' && task.needsRevision) throw new Error('After recovery or resource release, use revise to register a new version.');
+  if (action === 'unblock' && task.needsRevision) throw new Error('Use revise to register a new version after a failed review, recovery or resource release.');
   if (action === 'unblock' && args.length === 3 && task.status === 'blocked' && canBlock.has(task.blockedFrom)) {
     const { blockedFrom, blockReason, heldHashes, ...rest } = task;
     return replace({ ...rest, status: blockedFrom });
@@ -114,7 +124,7 @@ function changeTask(board, action, director, args, current) {
         ['sent', 'running'].includes(task.blockedFrom)) {
       throw new Error('Confirm the blocked work has stopped and run release-resources.');
     }
-    const next = JSON.parse(value);
+    const next = parseRequest(value);
     if (next?.id !== id || next.version !== task.version + 1) {
       throw new Error('Expected the same task ID and the next version.');
     }
@@ -132,7 +142,7 @@ export function applyCommand(board, [action, director, ...args], current) {
   } else {
     checkDirector(board, director);
     if (action === 'accept-change') next = acceptChange(board, current, args);
-    else if (action === 'enqueue' && args.length === 1) next = enqueue(board, director, JSON.parse(args[0]), current);
+    else if (action === 'enqueue' && args.length === 1) next = enqueue(board, director, parseRequest(args[0]), current);
     else if (action === 'promote' && !args.length) next = promote(board, director, current);
     else if (args.length >= 3) next = changeTask(board, action, director, args, current);
     else throw new Error('Check the command and arguments. See README.md for usage.');
@@ -142,6 +152,7 @@ export function applyCommand(board, [action, director, ...args], current) {
 }
 
 function save(path, original, next) {
+  checkPrivateIndex(workspaceRoot(path));
   const temp = `${path}.tmp`;
   const serialized = JSON.stringify(next, null, 2) + '\n';
   const fd = openSync(temp, 'wx');
@@ -187,9 +198,11 @@ function runUpdate(path, args, scan) {
   const [action, director] = args;
   if (action === 'recover' && args.length === 3) return [recoverLock(path, director, args[2])];
   const links = requireSession(path, director);
+  // Check raw requests before validation can quote an identifier in an error.
+  protectSessionIds(links, args.slice(2));
   return withBoardLock(path, () => {
     const original = readFileSync(path, 'utf8');
-    const board = JSON.parse(original);
+    const board = parseBoard(original);
     if (['restore-plan', 'restore', 'finish-restore'].includes(action)) {
       return restoreCommand(path, original, board, args, save);
     }
@@ -203,9 +216,15 @@ function runUpdate(path, args, scan) {
     function commit(current) {
       const changed = proposed ?? applyCommand(board, args, current);
       if (changed === board) return [];
+      if (changed.successor && Object.hasOwn(links.workers, changed.successor)) {
+        throw new Error('A Worker alias cannot be nominated as Director.');
+      }
       const assigned = bindAssignments(board, changed, links);
       checkWorkerChanges(board, assigned, links);
       const next = trackUpdate(path, board, assigned, hold ? 'block' : action, current, policy);
+      if (next.fileHashes && next.fileHashes !== board.fileHashes) {
+        protectSessionIds(links, Object.keys(next.fileHashes));
+      }
       const changes = describe(board, next, current);
       const recorded = recordEvent(board, next, args, checkpoints(path, board, next));
       const latest = requireSession(path, director);
@@ -237,6 +256,14 @@ export async function runQueue(path, args) {
     const info = lockInfo(path);
     console.log(info ? `PID ${info.pid} | ${info.alive ? 'running' : 'stopped'} | ${info.owner}` : 'No lock');
   } else {
+    // Read before taking a lock. A multiline payload can lose its quotes when
+    // passed as an argument through a Windows command shim.
+    const input = args[0] === 'enqueue' ? 2 : args[0] === 'revise' ? 5 : -1;
+    if (input >= 0 && args[input] === '--stdin') {
+      if (process.stdin.isTTY) throw new Error('Pipe the task JSON to standard input.');
+      args = args.slice();
+      args[input] = readFileSync(0, 'utf8');
+    }
     const changes = await runUpdate(path, args, scanWorkspaceParallel);
     console.log(changes.length ? changes.join('\n') : 'No changes');
   }

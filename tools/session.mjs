@@ -1,9 +1,26 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-const text = value => typeof value === 'string' && value.trim() !== '' && value.trim() === value;
+const text = value => typeof value === 'string' && value.length > 0 && !/[\s\x00-\x1f\x7f]/u.test(value);
 const record = value => value && typeof value === 'object' && !Array.isArray(value);
+
+export const validAlias = name => text(name) && !name.startsWith('-') && !['__proto__', 'constructor', 'prototype'].includes(name);
+
+export function validateLinks(links) {
+  if (!record(links) || !text(links.projectId) || !record(links.directors) || !record(links.workers) ||
+      Object.keys(links).some(k => !['projectId', 'directors', 'workers'].includes(k))) {
+    throw new Error('Check the local project, Director and Worker link structure.');
+  }
+  const pairs = [...Object.entries(links.directors), ...Object.entries(links.workers)];
+  if (pairs.some(([key, id]) => !validAlias(key) || !text(id) || id === links.projectId) ||
+      new Set(pairs.map(([key]) => key)).size !== pairs.length) {
+    throw new Error('Empty or duplicate session link.');
+  }
+  const ids = pairs.map(([, id]) => id);
+  if (new Set(ids).size !== ids.length) throw new Error('Empty or duplicate session link.');
+  protectSessionIds(links, pairs.map(([name]) => name));
+}
 
 // Catch commands from the wrong session. Local files and environment values cannot authenticate a user.
 export function checkSession(links, director, threadId) {
@@ -12,20 +29,22 @@ export function checkSession(links, director, threadId) {
       !text(director) || !Object.hasOwn(links.directors, director)) {
     throw new Error('Check the project and Director link.');
   }
-  const ids = [...Object.values(links.directors), ...Object.values(links.workers)];
-  if (!ids.every(text) || new Set(ids).size !== ids.length) {
-    throw new Error('Empty or duplicate session link.');
-  }
+  validateLinks(links);
   if (links.directors[director] !== threadId) throw new Error('The current session does not match the specified Director.');
 }
 
 export function requireSession(boardPath, director) {
   let links;
   try {
-    links = JSON.parse(readFileSync(join(dirname(boardPath), 'local', 'sessions.json'), 'utf8'));
+    const local = join(dirname(boardPath), 'local');
+    const file = join(local, 'sessions.json');
+    if (!lstatSync(local).isDirectory()) throw new Error();
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.nlink !== 1 || lstatSync(file + '.tmp', { throwIfNoEntry: false })) throw new Error();
+    links = JSON.parse(readFileSync(file, 'utf8'));
   } catch {
     // Avoid exposing local identifiers in JSON parse errors.
-    throw new Error('Cannot read local session links.');
+    throw new Error('Cannot read local session links. Check for linked files or an unfinished save.');
   }
   checkSession(links, director, process.env.CODEX_THREAD_ID);
   return links;
@@ -34,11 +53,15 @@ export function requireSession(boardPath, director) {
 // Keep local IDs out of history even if pasted into reasons or results.
 export function protectSessionIds(links, record) {
   const ids = new Set([links.projectId, ...Object.values(links.directors), ...Object.values(links.workers)]);
+  // Composite IDs can appear in a filename or a longer token. Keep short words
+  // distinct so that a brief alias cannot match every word containing it.
+  const embedded = [...ids].filter(id => id.length >= 16 || /[^a-zA-Z0-9]/.test(id));
   function inspect(value) {
     if (value && typeof value === 'object') {
       for (const part of Object.values(value)) inspect(part);
     } else if (typeof value === 'string' &&
-        (ids.has(value) || value.split(/[^a-zA-Z0-9_-]+/).some(part => ids.has(part)))) {
+        (embedded.some(id => value.includes(id)) || ids.has(value) ||
+         value.split(/[^a-zA-Z0-9_-]+/).some(part => ids.has(part)))) {
       throw new Error('The task record contains a local project or session ID.');
     }
   }

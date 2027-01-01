@@ -130,3 +130,16 @@ test('policy drift during a parallel scan rejects the entire result', { skip: av
   write('.ai/file-policy.json', '{}');
   await assert.rejects(scanning, /[Ff]ile policy/);
 });
+
+test('ambiguous normalized names stop inspection even on an idle board', async t => {
+  const { path, write, file } = fixture(t);
+  write('src/Cafe\u0301.data', 'first');
+  write('src/Caf\u00e9.data', 'second');
+  const empty = { tasks: [] };
+  if (readFileSync(file('src/Cafe\u0301.data'), 'utf8') === 'second') {
+    return t.skip('The filesystem normalizes Unicode filenames.');
+  }
+  assert.throws(() => scanWorkspace(path, empty), /Duplicate path/);
+  assert.throws(() => workspaceInputs(path, empty), /Duplicate path/);
+  await assert.rejects(scanWorkspaceParallel(path, empty), /Duplicate path/);
+});

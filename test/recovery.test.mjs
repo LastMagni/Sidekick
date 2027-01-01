@@ -354,3 +354,80 @@ test('policy drift or a corrupted checkpoint cannot turn a replacement into a de
   assert.equal(bytes('out').toString(), 'new');
   assert.deepEqual(read(), broken);
 });
+
+test('reject private identifiers and unsupported fields before saving tasks or history', t => {
+  const { assign, task, write, bytes, start } = fixture(t);
+  const original = bytes('.ai/board.json');
+  for (const fields of [
+    { extra: 'worker-a' }, { resultText: 'unexpected' }, { goal: 'Check report-worker-a.md' },
+    { acceptance: 'Confirm old-session_status' }, { writes: ['copy-worker-b.txt'] },
+  ]) {
+    assert.throws(() => assign([], fields), /New tasks|session ID/);
+    assert.deepEqual(bytes('.ai/board.json'), original);
+  }
+  write('note', 'allowed');
+  assign(['note']);
+  start();
+  const running = bytes('.ai/board.json');
+  assert.throws(() => task('block', 'See log-old-session.txt'), /session ID/);
+  assert.deepEqual(bytes('.ai/board.json'), running);
+});
+
+test('staging a private file after setup prevents a new assignment', t => {
+  const { git, bytes, assign } = fixture(t);
+  git('init', '-q');
+  git('add', '-f', '--', '.ai/local/sessions.json');
+  const before = bytes('.ai/board.json');
+  assert.throws(() => assign([]), /tracks private/);
+  assert.deepEqual(bytes('.ai/board.json'), before);
+});
+
+test('review and approval recheck the output index and preserve staged changes', t => {
+  const { git, bytes, write, assign, start, task, proof, read } = fixture(t);
+  git('init', '-q', '-b', 'main');
+  write('out', 'base');
+  git('add', '--', 'out');
+  git('commit', '-qm', 'base');
+  write('out', 'unstaged input');
+  write('unrelated', 'user');
+  assign(['out']);
+  start();
+  write('out', 'tested result');
+  const checked = proof('verified');
+  for (const [action, value] of [['review', checked], ['complete', 'Passed']]) {
+    git('add', '--', 'out');
+    const staged = git('ls-files', '--stage');
+    const before = bytes('.ai/board.json');
+    assert.throws(() => task(action, value), /index changed/);
+    assert.deepEqual(bytes('.ai/board.json'), before);
+    assert.equal(git('ls-files', '--stage'), staged);
+    assert.equal(bytes('out').toString(), 'tested result');
+    git('restore', '--staged', '--', 'out');
+    git('add', '--', 'unrelated');
+    task(action, value);
+  }
+  assert.equal(read().tasks[0].status, 'done');
+});
+
+test('a new Git HEAD during a read-only assignment invalidates the review', t => {
+  const { git, assign, start, task, proof, bytes } = fixture(t);
+  git('init', '-q', '-b', 'main');
+  assign([]);
+  start();
+  const checked = proof('verified');
+  git('commit', '--allow-empty', '-qm', 'another change');
+  const before = bytes('.ai/board.json');
+  assert.throws(() => task('review', checked), /Git HEAD/);
+  assert.deepEqual(bytes('.ai/board.json'), before);
+  task('block', 'Review the new commit');
+});
+
+test('a queued-only request and a handoff cannot update a newly tracked private board', t => {
+  const { run, git, bytes, assign } = fixture(t);
+  git('init', '-q');
+  git('add', '-f', '--', '.ai/board.json');
+  const original = bytes('.ai/board.json');
+  assert.throws(() => assign([], { reads: ['not-created'] }), /tracks private/);
+  assert.throws(() => run('pause', 'D2'), /tracks private/);
+  assert.deepEqual(bytes('.ai/board.json'), original);
+});

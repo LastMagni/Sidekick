@@ -5,7 +5,7 @@ import {
 } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
-import { validateBoard } from './board.mjs';
+import { parseBoard, validateBoard } from './board.mjs';
 import { requireSession } from './session.mjs';
 
 // Hold the lock until this update has saved or rejected all scan results.
@@ -68,7 +68,7 @@ export function lockInfo(path) {
 // Require the observed owner token so a competing recovery cannot remove a new lock.
 export function recoverLock(path, director, expected) {
   requireSession(path, director);
-  const board = JSON.parse(readFileSync(path, 'utf8'));
+  const board = parseBoard(readFileSync(path, 'utf8'));
   validateBoard(board);
   if (board.director !== director && board.successor !== director) {
     throw new Error('Only the current Director or designated successor can recover the lock.');

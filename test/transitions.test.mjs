@@ -134,3 +134,13 @@ test('a review hold preserves an existing independent assignment but stops furth
   board = applyCommand(run(board, 'unblock'), ['promote', 'D3']);
   assert.deepEqual(board.tasks.map(t => t.status), ['review', 'queued', 'done', 'assigned']);
 });
+
+test('a confirmed failure in review cannot reuse the rejected approval', () => {
+  const review = toReview(run(run(start(), 'sent'), 'running'));
+  const failed = run(review, 'fail', first, 'Test output shows an error');
+  assert.throws(() => run(failed, 'unblock'), /revise/);
+  assert.throws(() => run(failed, 'complete', first, 'Passed'), /blocked/);
+  const revised = run(failed, 'revise', first, JSON.stringify({ ...first, version: 2 }));
+  assert.deepEqual(revised.tasks.map(t => t.status), ['assigned', 'queued']);
+  assert.equal(revised.tasks[0].verifiedHash, undefined);
+});

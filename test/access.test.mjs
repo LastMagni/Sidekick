@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { validateBoard } from '../tools/board.mjs';
+import { fileKey, validateBoard } from '../tools/board.mjs';
 
 const path = 'src/Café.js';
 const reader = {
@@ -50,4 +50,27 @@ test('a writer must wait until both readers are done', () => {
   const second = { ...reader, id: 'T3', worker: 'C', status: 'review' };
   assert.throws(() => validate(first, second, writer), /Read\/write conflict.*T3, T2/);
   validate(first, { ...second, ...done }, writer);
+});
+
+test('a task file cannot be a parent folder in any unfinished scope', () => {
+  const make = (id, writes, reads = [], status = 'assigned') => ({
+    id, version: 1, worker: id, status, writes, reads, goal: 'Build', acceptance: 'Pass', result: 'Checked',
+  });
+  const board = (...tasks) => ({ director: 'D', mode: 'active', tasks });
+  const one = make('A', ['Root/Cache']);
+  const child = make('B', ['root\\cache\\src\\item.js']);
+  const reader = make('B', [], ['root/cache/item.js'], 'queued');
+  for (const tasks of [[one, child], [child, one], [one, reader], [reader, one],
+    [make('A', ['root/file', 'root/file/item'])]]) {
+    assert.throws(() => validateBoard(board(...tasks)), /file and directory/);
+  }
+  assert.doesNotThrow(() => validateBoard(board(one, make('B', ['root/cache2/app']))));
+  assert.doesNotThrow(() => validateBoard(board({ ...one, status: 'done' }, child)));
+});
+
+test('reserved device names are invalid even below directories that do not exist', () => {
+  for (const name of ['con', 'new/AUX.txt', 'sub/COM1/child', 'dir/lpt9', 'file/nul.txt']) {
+    assert.throws(() => fileKey(name), /Invalid relative path/);
+  }
+  for (const name of ['console.js', 'src/com10', 'src/auxiliary.txt']) assert.doesNotThrow(() => fileKey(name));
 });

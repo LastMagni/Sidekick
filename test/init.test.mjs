@@ -257,3 +257,12 @@ test('shared CLI routes every phase to the selected board and enforces session c
   assert.match(run([...at, 'queue', 'lock-info']), /No lock/);
   assert.deepEqual(JSON.parse(run(['board', 'history'])), []);
 });
+
+test('setup preserves a non-UTF-8 ignore file without adding project files', t => {
+  const { root, file } = fixture(t);
+  const invalid = Buffer.from([255, 255, 10]);
+  writeFileSync(file('.gitignore'), invalid);
+  assert.throws(() => initProject(root), /UTF-8/);
+  assert.deepEqual(readFileSync(file('.gitignore')), invalid);
+  assert.deepEqual(readdirSync(root), ['.gitignore']);
+});

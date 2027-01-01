@@ -4,7 +4,7 @@ import {
   closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync,
 } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { pathKey } from './file-policy.mjs';
+import { pathKey, validPart } from './file-policy.mjs';
 import { workspaceRoot } from './files.mjs';
 
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -23,16 +23,22 @@ function git(root, args) {
   return result.stdout.toString('utf8').split('\0').filter(Boolean);
 }
 
-export function gitState(root) {
+function gitRoot(root) {
   let top = resolve(root);
   while (!stat(join(top, '.git'))) {
-    if (dirname(top) === top) return { summary: null, files: new Map() };
+    if (dirname(top) === top) return null;
     top = dirname(top);
   }
   if (['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR'].some(key => process.env[key])) {
     throw new Error('Cannot verify a checkpoint with a redirected Git repository or index.');
   }
+  return top;
+}
+
+export function gitState(root) {
+  const top = gitRoot(root);
   const files = new Map();
+  if (!top) return { summary: null, files };
   function entry(name) {
     const key = pathKey(relative(root, resolve(top, name)));
     if (!files.has(key)) files.set(key, { index: null, status: '..' });
@@ -71,6 +77,29 @@ export function gitState(root) {
   return { summary, files };
 }
 
+// A file can become tracked even if an ignore rule still matches it.
+export const privatePaths = ['.ai/board.json', '.ai/board.json.tmp', '.ai/board.json.lock/', '.ai/local/', 'HANDOFF.md'];
+
+const privateIndexError = 'Git already tracks private Sidekick state or HANDOFF.md. Review the index first.';
+
+// Even a pause or a request that stays queued writes the board. Limit this
+// check to the local paths instead of walking the whole worktree.
+export function checkPrivateIndex(root) {
+  if (gitRoot(root) && git(root, ['ls-files', '-z', '--', ...privatePaths]).length) {
+    throw new Error(privateIndexError);
+  }
+}
+
+export function checkedGitState(root) {
+  const state = gitState(root);
+  for (const [name, info] of state.files) {
+    if (info.index && privatePaths.some(p => p.endsWith('/') ? name.startsWith(p) : name === p.toLowerCase())) {
+      throw new Error(privateIndexError);
+    }
+  }
+  return state;
+}
+
 function gitFile(state, name) {
   const info = state.files.get(pathKey(name));
   if (info?.index === 'unsupported') throw new Error(`Cannot restore a conflicted or special Git path: ${name}`);
@@ -80,20 +109,17 @@ function gitFile(state, name) {
 export function checkGit(checkpoint, file, state) {
   const { git } = checkpoint;
   if (git?.head !== state.summary?.head || git?.branch !== state.summary?.branch ||
-      file.index !== gitFile(state, file.path).index) {
-    throw new Error(`Git HEAD, branch or index changed since assignment: ${file.path}`);
+      (file && file.index !== gitFile(state, file.path).index)) {
+    throw new Error('Git HEAD, branch or index changed since assignment' + (file ? ': ' + file.path : '.'));
   }
 }
 
 // Inspect one recovery target at a time. Reject links, junctions, aliases and hard links.
 export function inspectPath(root, name) {
   const parts = name.replaceAll('\\', '/').split('/');
+  if (!parts.every(validPart)) throw new Error('Invalid recovery path.');
   let path = root;
   for (const [i, part] of parts.entries()) {
-    if (!part || /[. ]$|[<>:"|?*\x00-\x1f]/u.test(part) ||
-        /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part)) {
-      throw new Error('Invalid recovery path.');
-    }
     path = join(path, part);
     const info = stat(path);
     if (!info) return { path: join(root, ...parts), hash: null, missingParent: i < parts.length - 1 };
@@ -144,6 +170,25 @@ function preserve(dir, file) {
   originalBytes(dir, file.hash);
 }
 
+export function verifyCheckpoint(path, board, task, state, allowMissing = false) {
+  const saved = checkpointFor(board, task);
+  if (!saved) {
+    if (allowMissing) return false;
+    throw new Error('Missing assignment checkpoint. Preserve the work and revise the task.');
+  }
+  const outputs = new Set(task.writes.map(pathKey));
+  if (saved.policy !== (board.filePolicyHash ?? null) || saved.files.length !== outputs.size ||
+      saved.files.some(file => !outputs.delete(pathKey(file.path)))) {
+    throw new Error('Checkpoint scope differs from the assignment. Preserve the board and investigate.');
+  }
+  if (!saved.files.length) checkGit(saved, null, state);
+  for (const file of saved.files) {
+    checkGit(saved, file, state);
+    if (file.hash) originalBytes(recoveryDir(path), file.hash);
+  }
+  return true;
+}
+
 export function checkpoints(path, board, next) {
   const result = new Map();
   if (board.tasks === next.tasks) return result;
@@ -154,25 +199,20 @@ export function checkpoints(path, board, next) {
   for (const task of next.tasks) {
     const old = prior.get(task.id);
     if (old === task) continue;
-    if (task.status === 'running' && task.startHash && !old?.startHash) {
-      const saved = checkpointFor(board, task);
-      // Backfill a legacy assignment only after verifying the original at start confirmation.
-      if (!saved) {
-        fresh.push(task);
-        continue;
-      }
-      state ??= gitState(root);
-      for (const file of saved.files) {
-        checkGit(saved, file, state);
-        if (file.hash) originalBytes(recoveryDir(path), file.hash);
-      }
+    const starting = task.status === 'running' && task.startHash && !old?.startHash;
+    const reviewing = task.status === 'review' && old?.status === 'running';
+    const approving = task.status === 'done' && old?.status === 'review';
+    if (starting || reviewing || approving) {
+      state ??= checkedGitState(root);
+      // Legacy assignments can capture their original only before the first edit.
+      if (!verifyCheckpoint(path, board, task, state, starting)) fresh.push(task);
     }
     if (task.status === 'assigned' && (!old || task.version !== old.version || old.status === 'queued')) {
       fresh.push(task);
     }
   }
   if (!fresh.length) return result;
-  state ??= gitState(root);
+  state ??= checkedGitState(root);
   const tracked = new Map(Object.keys(next.fileHashes).map(name => [pathKey(name), name]));
   for (const task of fresh) {
     const files = task.writes.map(output => {

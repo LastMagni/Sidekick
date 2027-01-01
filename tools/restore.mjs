@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkDirector, fileKey, findTask, validateBoard } from './board.mjs';
-import { checkGit, checkpointFor, digest, gitState, inspectPath, originalBytes, recoveryDir } from './checkpoint.mjs';
+import { checkedGitState, checkGit, checkpointFor, digest, inspectPath, originalBytes, recoveryDir } from './checkpoint.mjs';
 import { excluded, pathKey } from './file-policy.mjs';
 import { scanWorkspace, workspacePolicy, workspaceRoot } from './files.mjs';
 import { recordEvent } from './history.mjs';
@@ -46,7 +46,7 @@ function target(path, board, request) {
     throw new Error('Checkpoint, output path or file policy mismatch.');
   }
   const root = workspaceRoot(path);
-  const state = gitState(root);
+  const state = checkedGitState(root);
   checkGit(checkpoint, file, state);
   const live = inspectPath(root, name);
   if (live.missingParent && file.hash) throw new Error('Check the parent directory of the original file first.');

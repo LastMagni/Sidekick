@@ -1,8 +1,9 @@
 import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkLinkedWorker, checkSession } from './session.mjs';
-import { parseLinks, validateLinks } from './connect.mjs';
-import { checkPath, checkTrackedFiles, currentBoard, ignorePlan, projectRoot } from './init.mjs';
+import { parseLinks } from './connect.mjs';
+import { checkedGitState, verifyCheckpoint } from './checkpoint.mjs';
+import { checkPath, currentBoard, excludedTracked, ignorePlan, projectRoot } from './init.mjs';
 import { instructionPlan } from './instructions.mjs';
 import { checkFiles, scanWorkspaceParallel, workspacePolicy } from './files.mjs';
 import { detectPresets } from './presets.mjs';
@@ -44,9 +45,16 @@ export async function diagnose(directory, { director = false, scan = false } = {
     check('policy', policy.hash ? 'ok' : 'missing', policy.hash ? 'Loaded' : 'Missing file policy.');
     step = 'git';
     checkPath(join(root, '.gitignore'));
-    const git = checkTrackedFiles(root, null);
+    const state = checkedGitState(root);
+    const git = state.summary;
     report.git = git ? { staged: git.staged, unstaged: git.unstaged, untracked: git.untracked, conflicts: git.conflicts } : null;
     check('git', git?.conflicts ? 'error' : 'ok', git ? 'Working tree' : 'No Git checkpoints.');
+    if (git && policy.hash) {
+      report.excludedTracked = Array.from(excludedTracked(state.files, policy)).length;
+      if (report.excludedTracked) {
+        check('coverage', 'warning', report.excludedTracked + ' tracked paths excluded. Review .ai/file-policy.json.');
+      }
+    }
     const privacy = !ignorePlan(root, git);
     check('privacy', privacy ? 'ok' : board || present(links) ? 'error' : 'missing',
       privacy ? 'Private paths excluded.' : 'Check ignore rules before storing links.');
@@ -61,10 +69,14 @@ export async function diagnose(directory, { director = false, scan = false } = {
       check('sessions', 'unchecked', 'The designated Director can run sidekick doctor --director.');
     } else {
       const saved = parseLinks(readFileSync(links, 'utf8'));
-      validateLinks(saved);
       checkSession(saved, board.director, process.env.CODEX_THREAD_ID);
       for (const task of board.tasks) {
-        if (task.workerBinding) checkLinkedWorker(task, saved);
+        if (task.status === 'queued' && !Object.hasOwn(saved.workers, task.worker)) {
+          throw new Error('Missing Worker link.');
+        }
+        if (!['queued', 'done', 'cancelled'].includes(task.status) && task.blockedFrom !== 'done') {
+          checkLinkedWorker(task, saved);
+        }
       }
       report.workers = Object.keys(saved.workers).length;
       check('sessions', report.workers ? 'ok' : 'missing', report.workers ? 'Director verified.' : 'Director only.');
@@ -75,6 +87,13 @@ export async function diagnose(directory, { director = false, scan = false } = {
       checkFiles(path, board, { current });
       report.files = Object.keys(current).length;
       check('scan', 'ok', 'File scope checked.');
+      if (director) {
+        step = 'checkpoint';
+        for (const task of board.tasks) {
+          if (task.workerBinding) verifyCheckpoint(path, board, task, state, !task.startHash);
+        }
+        check(step, 'ok', 'Assignment checkpoints checked.');
+      }
     }
   } catch (error) {
     check(step, 'error', step === 'sessions' ? 'Check private links and the current Director session.' :

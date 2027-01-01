@@ -3,11 +3,12 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 
 import { join } from 'node:path';
 import { validateBoard } from './board.mjs';
 import { withBoardLock } from './board-lock.mjs';
-import { gitState } from './checkpoint.mjs';
+import { checkedGitState, privatePaths } from './checkpoint.mjs';
 import { compilePolicy, excluded, protectedPath, readPolicy } from './file-policy.mjs';
 import { appendInstructions, instructionPlan } from './instructions.mjs';
 import { detectPresets, presetPolicy } from './presets.mjs';
 import { createBoard } from './queue.mjs';
+import { validAlias } from './session.mjs';
 
 const stat = file => lstatSync(file, { throwIfNoEntry: false });
 
@@ -28,7 +29,6 @@ export function projectRoot(directory) {
   return root;
 }
 
-const privatePaths = ['.ai/board.json', '.ai/board.json.tmp', '.ai/board.json.lock/', '.ai/local/', 'HANDOFF.md'];
 const rules = privatePaths.map(name => '/' + name);
 
 function ignored(root) {
@@ -44,8 +44,11 @@ function ignored(root) {
 export function ignorePlan(root, git) {
   const file = join(root, '.gitignore');
   const exists = checkPath(file);
-  const original = exists ? readFileSync(file, 'utf8') : '';
-  if (original.includes('\0')) throw new Error('Expected a UTF-8 .gitignore file.');
+  const bytes = exists ? readFileSync(file) : Buffer.alloc(0);
+  const original = bytes.toString('utf8');
+  if (original.includes('\0') || !Buffer.from(original).equals(bytes)) {
+    throw new Error('Expected a UTF-8 .gitignore file.');
+  }
   const lines = original.split(/\r?\n/);
   if (git ? ignored(root) : rules.every(rule => lines.includes(rule))) return null;
   const nl = original.includes('\r\n') ? '\r\n' : '\n';
@@ -70,16 +73,17 @@ function samePolicy(a, b) {
   return a.rules.size === b.rules.size && [...a.rules].every(([name, value]) => b.rules.get(name) === value);
 }
 
-export function checkTrackedFiles(root, newPolicy) {
-  const { summary, files } = gitState(root);
+export function* excludedTracked(files, policy) {
   for (const [name, info] of files) {
-    if (!info.index) continue;
-    if (privatePaths.some(p => p.endsWith('/') ? name.startsWith(p) : name === p.toLowerCase())) {
-      throw new Error('Git already tracks private Sidekick state or HANDOFF.md. Review the index first.');
-    }
-    if (newPolicy && !protectedPath(name) && excluded(name, newPolicy)) {
-      throw new Error(`The proposed policy hides a tracked path: ${name}. Review --include before proceeding.`);
-    }
+    if (info.index && !protectedPath(name) && excluded(name, policy)) yield name;
+  }
+}
+
+export function checkTrackedFiles(root, newPolicy) {
+  const { summary, files } = checkedGitState(root);
+  if (newPolicy) {
+    const name = excludedTracked(files, newPolicy).next().value;
+    if (name) throw new Error(`The proposed policy hides a tracked path: ${name}. Review --include before proceeding.`);
   }
   return summary;
 }
@@ -99,9 +103,7 @@ function initialize(directory, options, setup) {
   const boardPath = join(ai, 'board.json');
   const policyPath = join(ai, 'file-policy.json');
   const director = options.director ?? 'D1';
-  if (!director.trim() || director.trim() !== director || /[\x00-\x1f]/.test(director)) {
-    throw new Error('Provide a non-empty Director alias without surrounding whitespace.');
-  }
+  if (!validAlias(director)) throw new Error('Provide a Director alias without whitespace or a leading dash.');
   if (stat(boardPath + '.tmp') || stat(boardPath + '.lock')) {
     throw new Error('Resolve the pending board save or lock before initialization.');
   }

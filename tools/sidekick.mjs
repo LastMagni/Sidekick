@@ -19,8 +19,10 @@ Usage
            [--preset NAME] [--exclude PATH] [--include PATH]
   sidekick [--project DIR] connect DIRECTOR --stdin [--dry-run]
   sidekick [--project DIR] board [workers|resources|changes|git-status|history|...]
+  sidekick [--project DIR] queue enqueue DIRECTOR <json|--stdin>
+  sidekick [--project DIR] queue revise DIRECTOR ID VERSION WORKER <json|--stdin> [reason]
   sidekick [--project DIR] queue <command> [arguments...]
-  sidekick install-skill [--dry-run]
+  sidekick install-skill [--update] [--dry-run]
   sidekick presets
   sidekick --version
 
@@ -29,7 +31,58 @@ Run doctor first. Setup detects common presets and appends a scoped AGENTS.md
 section. Init keeps instructions untouched. Repeat --preset, --exclude and
 --include for project-relative paths. Preview with setup --dry-run.
 Connect from the designated Director with private JSON on standard input.
-Supply projectId and optional workers and directors maps. Links are additive.`;
+Supply projectId and optional workers and directors maps. Links are additive.
+Pipe UTF-8 task JSON with --stdin when the shell might alter quotes.
+See sidekick board --help and sidekick queue --help for the complete workflow.`;
+
+const queueHelp = `Usage: sidekick [--project DIR] queue COMMAND
+
+Assignments
+  enqueue DIRECTOR <json|--stdin>
+  promote DIRECTOR
+  sent|running DIRECTOR ID VERSION WORKER
+  started DIRECTOR ID VERSION WORKER START_HASH
+  review DIRECTOR ID VERSION WORKER VERIFIED_HASH
+  complete DIRECTOR ID VERSION WORKER RESULT
+  block|fail|cancel-task DIRECTOR ID VERSION WORKER REASON
+  unblock DIRECTOR ID VERSION WORKER
+  revise DIRECTOR ID VERSION WORKER <json|--stdin> [REASON]
+
+Handoffs
+  pause DIRECTOR [SUCCESSOR]
+  cancel DIRECTOR SUCCESSOR
+  takeover SUCCESSOR DIRECTOR
+  resume DIRECTOR
+When paused, the outgoing Director can use sidekick connect DIRECTOR --stdin
+to link only the nominated successor. Takeover leaves the board paused.
+
+Recovery
+  lock-info
+  recover DIRECTOR OWNER
+  accept-change DIRECTOR PATH TOKEN REASON
+  release-resources DIRECTOR ID VERSION WORKER --stopped REASON
+  restore-plan DIRECTOR ID VERSION WORKER PATH
+  restore DIRECTOR ID VERSION WORKER PATH TOKEN --approved REASON
+  finish-restore DIRECTOR
+Confirm process exit before releasing resources. Review each plan and
+obtain explicit user approval before restoring a file.`;
+
+const boardHelp = `Usage: sidekick [--project DIR] board [COMMAND]
+
+Inspection
+  workers | resources | changes | git-status
+  history [ID [VERSION] | --directors]
+
+Director
+  dispatch|review DIRECTOR ID VERSION WORKER
+
+Worker
+  start ID VERSION WORKER
+  snapshot ID VERSION WORKER
+  verify ID VERSION WORKER SNAPSHOT_HASH
+
+Wait for start confirmation before editing. Take the snapshot just before
+the test, verify immediately afterward and report the actual test result.`;
 
 const flag = { type: 'boolean' };
 const list = { type: 'string', multiple: true };
@@ -60,8 +113,8 @@ async function main(args) {
   if (args.length === 1 && args[0] === 'presets') return json(presets);
   if (args[0] === 'install-skill') {
     if (args[1] === '--help') return console.log(help);
-    const { values } = parseArgs({ args: args.slice(1), options: { 'dry-run': flag } });
-    return json(installSkill(!!values['dry-run']));
+    const { values } = parseArgs({ args: args.slice(1), options: { 'dry-run': flag, update: flag } });
+    return json(installSkill(!!values['dry-run'], !!values.update));
   }
   let root = process.cwd();
   if (args[0] === '--project') {
@@ -70,7 +123,10 @@ async function main(args) {
     if (!root || root.startsWith('--')) throw new Error('Expected a directory after --project.');
   }
   const command = args.shift();
-  if (args.length === 1 && ['-h', '--help'].includes(args[0])) return console.log(help);
+  const asked = args.length === 1 && ['-h', '--help'].includes(args[0]);
+  if (command === 'queue' && (asked || !args.length)) return console.log(queueHelp);
+  if (command === 'board' && asked) return console.log(boardHelp);
+  if (asked) return console.log(help);
   if (command === 'init' || command === 'setup') {
     const { values } = parseArgs({ args, options: {
       'dry-run': flag, director: { type: 'string' }, preset: list, exclude: list, include: list,
