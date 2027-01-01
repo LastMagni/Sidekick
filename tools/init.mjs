@@ -5,12 +5,13 @@ import { validateBoard } from './board.mjs';
 import { withBoardLock } from './board-lock.mjs';
 import { gitState } from './checkpoint.mjs';
 import { compilePolicy, excluded, protectedPath, readPolicy } from './file-policy.mjs';
-import { presetPolicy } from './presets.mjs';
+import { appendInstructions, instructionPlan } from './instructions.mjs';
+import { detectPresets, presetPolicy } from './presets.mjs';
 import { createBoard } from './queue.mjs';
 
 const stat = file => lstatSync(file, { throwIfNoEntry: false });
 
-function checkPath(file, directory = false) {
+export function checkPath(file, directory = false) {
   const entry = stat(file);
   if (entry && !(directory ? entry.isDirectory() : entry.isFile() && entry.nlink === 1)) {
     throw new Error('Sidekick requires ordinary project directories and single-link control files.');
@@ -32,7 +33,7 @@ const rules = privatePaths.map(name => '/' + name);
 
 function ignored(root) {
   const probes = privatePaths.map(name => name.endsWith('/') ? name + 'file' : name);
-  probes.push('.ai/local/sessions.json', '.ai/local/recovery/file');
+  probes.push('.ai/local/sessions.json', '.ai/local/sessions.json.tmp', '.ai/local/recovery/file');
   const result = spawnSync('git', ['--no-optional-locks', 'check-ignore', '--no-index', ...probes],
     { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 30000 });
   if (![0, 1].includes(result.status)) throw new Error('Cannot check Git ignore rules.');
@@ -40,7 +41,7 @@ function ignored(root) {
   return probes.every(name => matches.has(name));
 }
 
-function ignorePlan(root, git) {
+export function ignorePlan(root, git) {
   const file = join(root, '.gitignore');
   const exists = checkPath(file);
   const original = exists ? readFileSync(file, 'utf8') : '';
@@ -54,7 +55,7 @@ function ignorePlan(root, git) {
   return { file, original, exists, content };
 }
 
-function currentBoard(file) {
+export function currentBoard(file) {
   if (!checkPath(file)) return;
   try {
     const board = JSON.parse(readFileSync(file, 'utf8'));
@@ -69,7 +70,7 @@ function samePolicy(a, b) {
   return a.rules.size === b.rules.size && [...a.rules].every(([name, value]) => b.rules.get(name) === value);
 }
 
-function checkTrackedFiles(root, newPolicy) {
+export function checkTrackedFiles(root, newPolicy) {
   const { summary, files } = gitState(root);
   for (const [name, info] of files) {
     if (!info.index) continue;
@@ -84,6 +85,14 @@ function checkTrackedFiles(root, newPolicy) {
 }
 
 export function initProject(directory, options = {}) {
+  return initialize(directory, options, false);
+}
+
+export function setupProject(directory, options = {}) {
+  return initialize(directory, options, true);
+}
+
+function initialize(directory, options, setup) {
   const root = projectRoot(directory);
   const ai = join(root, '.ai');
   const local = join(ai, 'local');
@@ -104,13 +113,15 @@ export function initProject(directory, options = {}) {
   if (current && options.director && current.director !== director) {
     throw new Error('Director differs from the existing board. Use the handoff workflow.');
   }
+  if (stat(join(local, 'sessions.json.tmp'))) throw new Error('Preserve the unfinished session link save before setup.');
   if (!current && (stat(join(local, 'sessions.json')) || stat(join(local, 'recovery')))) {
     throw new Error('Local data exists without a board. Reconcile the original board before initialization.');
   }
 
   const exists = checkPath(policyPath);
   const configured = readPolicy(root);
-  const policy = presetPolicy(root, options);
+  const preset = options.preset ?? (setup && !exists ? detectPresets(root) : undefined);
+  const policy = presetPolicy(root, { ...options, preset });
   const requested = compilePolicy(policy);
   if (exists && (options.preset || options.exclude || options.include) && !samePolicy(configured, requested)) {
     throw new Error('Existing file policy differs. Review it manually while the board is idle.');
@@ -118,12 +129,14 @@ export function initProject(directory, options = {}) {
 
   const summary = checkTrackedFiles(root, exists ? null : requested);
   const ignore = ignorePlan(root, summary);
+  const instructions = setup && instructionPlan(root);
   const changes = [];
   if (ignore) changes.push(ignore.exists ? 'Append .gitignore' : 'Create .gitignore');
   if (!exists) changes.push('Create .ai/file-policy.json');
   if (!stat(local)) changes.push('Create .ai/local/');
   if (!current) changes.push('Create .ai/board.json');
-  const result = { project: root, dryRun: !!options['dry-run'], changes,
+  if (instructions) changes.push(instructions.exists ? 'Append AGENTS.md' : 'Create AGENTS.md');
+  const result = { ...(setup && { presets: exists ? null : preset }), project: root, dryRun: !!options['dry-run'], changes,
     director: current?.director ?? director, policy: exists ? 'Keep existing policy' : policy };
   if (result.dryRun || !changes.length) return result;
 
@@ -144,6 +157,7 @@ export function initProject(directory, options = {}) {
     if (summary && !ignored(root)) throw new Error('Git still exposes local state. Check nested ignore rules.');
     if (!exists) writeFileSync(policyPath, JSON.stringify(policy, null, 2) + '\n', { flag: 'wx' });
     if (!checkPath(local, true)) mkdirSync(local, { mode: 0o700 });
+    if (instructions) appendInstructions(root, instructions);
     if (!current) createBoard(boardPath, director);
   });
   return result;

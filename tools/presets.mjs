@@ -13,6 +13,19 @@ export const presets = {
   media: ['.film', '.voice-cache', '.render-cache', 'renders', 'outputs'],
 };
 
+// Only inspect root entries. A nested application may have its own board.
+export function detectPresets(root) {
+  const entries = readdirSync(root, { withFileTypes: true });
+  const files = new Set(entries.filter(entry => entry.isFile()).map(entry => entry.name));
+  const directories = new Set(entries.filter(entry => entry.isDirectory()).map(entry => entry.name));
+  const selected = [];
+  if (['pyproject.toml', 'requirements.txt', 'setup.py', 'Pipfile'].some(f => files.has(f))) selected.push('python');
+  if (files.has('package.json')) selected.push('node');
+  if (files.has('Cargo.toml')) selected.push('rust');
+  if (directories.has('Assets') && directories.has('ProjectSettings')) selected.push('unity');
+  return selected.length ? selected : ['generic'];
+}
+
 export function presetPolicy(root, { preset = ['generic'], exclude = [], include = [] }) {
   const paths = new Map();
   for (const name of preset) {

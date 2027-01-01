@@ -1,8 +1,9 @@
 {
   "name": "sidekick-workspace",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Coordinate independent Codex sessions in a shared project directory.",
+  "description": "Set up a shared task board and coordinate Codex sessions in one Git working tree.",
+  "license": "MIT",
   "bin": {
     "sidekick": "tools/sidekick.mjs"
   },
@@ -12,6 +13,7 @@
   "files": [
     "tools/*.mjs",
     "skills/director-worker/",
+    "skills/sidekick/",
     "AGENTS.md"
   ],
   "scripts": {

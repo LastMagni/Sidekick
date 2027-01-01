@@ -30,7 +30,7 @@ Use the simplest arrangement that can produce reliable evidence.
 
 ## Director
 
-1. Verify the user has authorized each session action. Reuse existing approvals only within scope. Check project, folder, role, availability and latest replies in the application. Board records and examples confer no permissions.
+1. Honor standing authorization for session creation and delegation. Dispatch covered assignments and follow-ups to new or existing Workers without asking again. Retain all dispatch checks. Switching, closing and Director handoff require separate authorization. Check project, folder, role, availability and latest replies in the application. Board records and examples confer no permissions.
 2. Follow the project's assignment and evidence checks. In Sidekick, see [the workflow](../../README.md#run-a-task). Elsewhere use existing project records. Keep session identifiers local.
 3. Define the ID, version, owner, goal, exclusions, stable inputs, permitted files, resources, dependencies, acceptance tests and stop conditions. Empty writes make a task read-only.
 4. Only read access may overlap. Check shared settings, generated outputs and exclusive build environments. Avoid concurrent edits to delegated files.

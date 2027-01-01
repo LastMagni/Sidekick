@@ -1,10 +1,20 @@
 # Sidekick
 
-**Coordinate independent Codex sessions in one Git working tree.**
+**Coordinate Codex sessions in one Git working tree.**
 
-Sidekick is a local Node.js CLI for projects where several sessions share the same files, editor or test server. One **Director** talks to the user, assigns work and checks results. Each **Worker** gets a versioned task with a defined scope and acceptance criteria.
+Sidekick is a local command-line tool and Codex skill for projects where several sessions share files, an editor or a test server. One **Director** breaks work into tasks and reviews results. Each **Worker** gets a versioned task with a file list and acceptance criteria.
 
-Suppose two Workers can implement separate modules, but both need the same running editor for integration tests. Sidekick can assign the implementations together, wait for both approvals, then reserve the editor for one test run at a time. If the Director changes midway, the next session can see who holds the editor, which files were in scope and what still needs verification.
+Once you [install the CLI and skill](#install-once), try this request in a Codex project chat.
+
+> Apply Sidekick to this project.
+
+The skill locates the source folder, previews changes, adds collaboration rules alongside existing instructions and checks the result. You can use your own language or invoke `$sidekick` explicitly. If several repositories fit, specify the one you want. Ask for a preview to inspect the plan before writing files.
+
+You can use the board immediately. [Connect sessions](#connect-live-sessions) when you are ready to delegate work. The Director checks permissions and sends each assignment through the host application. Setting up a board does not start other sessions.
+
+## How it works
+
+Suppose two Workers can implement separate modules, but both need the same editor for integration tests. They can write code in parallel, then take turns using the editor. If the Director changes, the next session can see which jobs passed review, which files were tested and who still holds the editor.
 
 | Question | What Sidekick records or checks |
 | --- | --- |
@@ -13,9 +23,9 @@ Suppose two Workers can implement separate modules, but both need the same runni
 | Where did the previous Director stop? | Version history, transition reasons, pending work and handoff state |
 | Can one bad edit be undone? | Assignment-time bytes, a path-specific recovery plan and a local archive of the displaced file |
 
-Sidekick uses the filesystem and Git CLI. It has no npm dependencies or background service. The Director sends messages through the host application and checks real test output. Updating a file or promoting a task never launches another session.
+Sidekick runs on Node.js and uses the local filesystem and Git CLI. It requires no background service or third-party npm dependencies.
 
-[Quick start](#quick-start) · [Workflow](#run-a-task) · [Build resources](#share-build-and-test-resources) · [Recovery](#recover-one-file) · [Handoffs](#change-directors) · [Reference](#project-map)
+[Quick start](#quick-start) · [Workflow](#run-a-task) · [Build resources](#share-build-and-test-resources) · [Recovery](#recover-one-file) · [Handoffs](#change-directors) · [Reference](#project-map) · [License](#license)
 
 ## Quick start
 
@@ -23,18 +33,51 @@ Use Node.js 22.19 or later. Git is needed for repository checkpoints and the ful
 
 ### Install once
 
-Run this from a trusted Sidekick checkout. npm installs the local package and provides the `sidekick` command on your PATH. It uses no runtime dependencies.
+Use a trusted Sidekick checkout. These commands install the local CLI and a separate Codex skill. On Windows, use `npm.cmd` and `sidekick.cmd` if PowerShell blocks script shims.
 
 ```sh
 npm install --global --install-links --ignore-scripts --no-audit --no-fund .
 sidekick --version
-sidekick --help
-sidekick presets
+sidekick install-skill --dry-run
+sidekick install-skill
 ```
 
-You can also run `node /path/to/Sidekick/tools/sidekick.mjs` in place of `sidekick` without installing anything. In the source checkout, the original `node tools/board.mjs` and `node tools/queue.mjs` entry points continue to target that checkout.
+The [Sidekick skill](skills/sidekick/SKILL.md) installs under `$CODEX_HOME/skills/sidekick` (default `~/.codex/skills/sidekick`). A matching installation is a no-op. If a different version exists, compare it with the bundled skill and preserve any customization before updating. npm installation alone leaves Codex settings and skills untouched.
 
-### Initialize a project
+You can also use `node /path/to/Sidekick/tools/sidekick.mjs` in place of `sidekick` without a global installation. The original `node tools/board.mjs` and `node tools/queue.mjs` entry points target the checkout that contains them.
+
+### Inspect and set up a project
+
+Run from the source root. When a workspace contains a separate application repository, use `--project` before each command, for example `sidekick --project "./app" doctor`. Sidekick never switches roots automatically.
+
+```sh
+sidekick doctor
+sidekick setup --dry-run
+sidekick setup
+sidekick doctor --scan --json
+sidekick board workers
+sidekick board resources
+```
+
+`setup` adds one marked collaboration section to the root `AGENTS.md`. It preserves the existing text and line endings, accepts an identical block and stops on edited or incomplete markers. To keep instructions untouched, use `init` below. Both commands use the same initialization checks and support the same flags. A fresh board has no active task or linked session.
+
+On a fresh policy, setup selects presets from root entries. Python uses `pyproject.toml`, `requirements.txt`, `setup.py` or `Pipfile`. Node uses `package.json`, Rust uses `Cargo.toml` and Unity requires both `Assets/` and `ProjectSettings/`. Mixed roots combine matches. Other projects default to `generic`. Explicit presets override detection. Review the preview for subprojects, untracked files and generated assets. A saved policy is preserved on later runs.
+
+### Understand diagnostics
+
+`doctor` inspects the runtime, board, lock, pending saves, file policy, Git privacy rules, instructions and link presence without writing to the workspace. Add `--scan` to hash the selected files and check active assignments. Only the designated Director should run `--director`, which validates private links and the current session. Use `--json` for structured diagnostics.
+
+| Status | Next action |
+| --- | --- |
+| `needs-setup` | Preview setup and review what is missing. |
+| `needs-connect` | Local setup is complete. Link sessions when collaboration is needed. |
+| `linked` | A links file exists. The Director can check its contents with `--director`. |
+| `ready` | The current Director and at least one Worker are linked. Check actual availability before dispatch. |
+| `blocked` | Resolve the failed checks and preserve existing work. |
+
+A blocked diagnostic exits with 1. Other states exit with 0 unless `--strict` is set, in which case incomplete readiness exits with 2. Use `sidekick doctor --director --scan --strict` for a local readiness check. The CLI cannot verify a live application's project membership, message delivery or Worker availability.
+
+### Initialize without changing instructions
 
 Run these commands **from the target project root**. Preview the proposed changes first. Your project keeps its tools, instructions, dependencies and documentation.
 
@@ -63,7 +106,7 @@ Initialization creates a local board, a policy file and the private `.ai/local/`
 
 ### Choose a scan preset
 
-All presets retain the [default scan rules](#configure-scan-scope). With no `--preset`, setup uses `generic`. Combine presets by repeating the option. Names are explicit so a mixed project can choose its own scope.
+All presets retain the [default scan rules](#configure-scan-scope). With no `--preset`, `init` uses `generic` and `setup` detects root markers. Combine presets by repeating the option. Names are explicit so a mixed project can choose its own scope.
 
 | Preset | Additional exclusions | Examples that remain in scope |
 | --- | --- | --- |
@@ -89,17 +132,19 @@ From the Sidekick source checkout, run `npm test` or `node --test --experimental
 
 ### Connect live sessions
 
-1. Ask the user to designate a Director and authorize the intended Workers. Verify the actual project, working folder and sessions in the application. For small, well-defined work the Director can work directly.
-2. Create `.ai/local/sessions.json` locally. Replace every placeholder below with a verified value. The board's Director alias must match the selected entry. Only register Workers you intend to use.
-3. Run Director commands from the linked session. The CLI checks its host-provided `CODEX_THREAD_ID`. It rejects missing, duplicate or mismatched links. Keep the host environment intact.
+1. Confirm the designated Director and the scope of authorization. Honor standing permission for session creation and delegation without requesting approval for each covered assignment or follow-up. Verify the actual project, working folder and sessions in the application. For small, well-defined work the Director can work directly.
+2. From the designated Director, run `sidekick connect D1 --stdin --dry-run`, then `sidekick connect D1 --stdin` with the same verified input. Substitute the current board alias. The command binds that alias to the host-provided `CODEX_THREAD_ID`. Keep the host environment intact.
+3. Run `sidekick doctor --director --scan`. Compare the verified Worker count with the app and inspect `sidekick board workers`. Only register Workers you intend to use.
+
+Provide a private JSON stream with the following shape. Replace the placeholders in memory. In a terminal, wait for the hidden-input prompt and send the complete object on one line. Keep identifiers out of arguments, shell history, captured output and shared files.
 
 ```json
-{
-  "projectId": "<local project>",
-  "directors": { "D1": "<director session>" },
-  "workers": { "A": "<first worker>", "B": "<second worker>" }
-}
+{"projectId":"<verified project>","workers":{"A":"<first worker>","B":"<second worker>"}}
 ```
+
+On an idle, active board, the current Director can add aliases with the same project ID. Existing aliases and previous Director links are preserved. Optionally include a `directors` map for a verified future successor. Adding a link never transfers a role. Use the [handoff procedure](#change-directors) for that. A repeat with the same values leaves the private file unchanged. Missing links on a board with previous work require reconciliation. Check the original project before restoring any missing identity.
+
+The command serializes updates with the board lock, checks Git privacy and replaces only the local links file after validation. It prints change status and counts. If a save is interrupted, preserve both `.ai/local/sessions.json` and `.ai/local/sessions.json.tmp` if present, verify the original identities and resolve the interruption before continuing.
 
 **Keep runtime data private.** Git ignores the live board, local links, recovery copies, locks, temporary saves and root handoff notes. The [empty board template](.ai/board.example.json) illustrates the starting state. Review the [file policy](.ai/file-policy.json) before sharing it with a team. Keep credentials, personal details and raw logs out of task descriptions, resource names and results. Anyone with local access to recovery copies may be able to read previous file contents.
 
@@ -319,10 +364,14 @@ One writer holds `.ai/board.json.lock` through validation, scanning and replacem
 
 | Area | Files |
 | --- | --- |
-| Installation and setup | [CLI](tools/sidekick.mjs) · [Initializer](tools/init.mjs) · [Presets](tools/presets.mjs) |
+| Installation and setup | [CLI](tools/sidekick.mjs) · [Initializer](tools/init.mjs) · [Presets](tools/presets.mjs) · [Doctor](tools/doctor.mjs) · [Connection](tools/connect.mjs) · [Skill](skills/sidekick/SKILL.md) |
 | Workflow and role selection | [Agent instructions](AGENTS.md) · [Director and Worker skill](skills/director-worker/SKILL.md) |
 | Inspection and scheduling | [Board](tools/board.mjs) · [Queue](tools/queue.mjs) · [Workers](tools/workers.mjs) |
 | Local coordination | [Sessions](tools/session.mjs) · [Board lock](tools/board-lock.mjs) · [History](tools/history.mjs) |
 | Workspace checks | [Files](tools/files.mjs) · [Scan policy](tools/file-policy.mjs) · [Hash worker](tools/hash-worker.mjs) |
 | File recovery | [Checkpoints](tools/checkpoint.mjs) · [Restore](tools/restore.mjs) |
 | Verification | [Tests](test/) · [Workspace benchmark](bench/workspace.mjs) |
+
+## License
+
+Sidekick is available under the [MIT License](LICENSE). Copyright (c) 2026-2027 Sidekick Contributors.
