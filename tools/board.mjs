@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { indexWorkers } from './workers.mjs';
 import { checkLinkedWorker, checkWorker, requireSession } from './session.mjs';
-import { checkFiles, pathKey, scanWorkspaceParallel, workerProof, workspaceInputs } from './files.mjs';
+import { checkFiles, pathKey, scanWorkspaceParallel, workerProof, workspaceInputs, workspaceRoot } from './files.mjs';
 import { queryHistory, validateHistory } from './history.mjs';
 import { gitState } from './checkpoint.mjs';
 
@@ -208,11 +208,10 @@ export function checkAction(board, request) {
   return task;
 }
 
-async function main(args) {
-  const path = fileURLToPath(new URL('../.ai/board.json', import.meta.url));
+export async function runBoard(path, args, command = 'sidekick board') {
   const board = JSON.parse(readFileSync(path, 'utf8'));
   if (args.length === 1 && args[0] === 'git-status') {
-    const root = fileURLToPath(new URL('../', import.meta.url));
+    const root = workspaceRoot(path);
     console.log(JSON.stringify({ git: gitState(root).summary }, null, 2));
     return;
   }
@@ -291,7 +290,7 @@ async function main(args) {
     console.log(`${label}: ${id}/v${version} | ${worker} | ${hash}`);
     return;
   }
-  requireThat(args.length === 5, 'Usage: node tools/board.mjs [workers | resources | changes | git-status | history [task [version] | --directors] | <start|snapshot|verify> task version Worker [snapshotHash] | <dispatch|review> Director task version Worker]');
+  requireThat(args.length === 5, `Usage: ${command} [workers | resources | changes | git-status | history [task [version] | --directors] | <start|snapshot|verify> task version Worker [snapshotHash] | <dispatch|review> Director task version Worker]`);
   const [action, director, id, version, worker] = args;
   const links = requireSession(path, director);
   const task = checkAction(board, { action, director, id, version: Number(version), worker });
@@ -303,7 +302,7 @@ async function main(args) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    await main(process.argv.slice(2));
+    await runBoard(fileURLToPath(new URL('../.ai/board.json', import.meta.url)), process.argv.slice(2), 'node tools/board.mjs');
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

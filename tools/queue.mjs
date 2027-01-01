@@ -225,17 +225,26 @@ function runUpdate(path, args, scan) {
   });
 }
 
+// Only bootstrap an absent board. Normal updates always go through runUpdate.
+export function createBoard(path, director) {
+  const board = { director, mode: 'active', tasks: [] };
+  validateBoard(board);
+  writeFileSync(path, JSON.stringify(board, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+}
+
+export async function runQueue(path, args) {
+  if (args.length === 1 && args[0] === 'lock-info') {
+    const info = lockInfo(path);
+    console.log(info ? `PID ${info.pid} | ${info.alive ? 'running' : 'stopped'} | ${info.owner}` : 'No lock');
+  } else {
+    const changes = await runUpdate(path, args, scanWorkspaceParallel);
+    console.log(changes.length ? changes.join('\n') : 'No changes');
+  }
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const path = fileURLToPath(new URL('../.ai/board.json', import.meta.url));
-    const args = process.argv.slice(2);
-    if (args.length === 1 && args[0] === 'lock-info') {
-      const info = lockInfo(path);
-      console.log(info ? `PID ${info.pid} | ${info.alive ? 'running' : 'stopped'} | ${info.owner}` : 'No lock');
-    } else {
-      const changes = await runUpdate(path, args, scanWorkspaceParallel);
-      console.log(changes.length ? changes.join('\n') : 'No changes');
-    }
+    await runQueue(fileURLToPath(new URL('../.ai/board.json', import.meta.url)), process.argv.slice(2));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

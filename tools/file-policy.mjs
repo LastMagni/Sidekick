@@ -8,7 +8,7 @@ export const pathKey = path => path.normalize('NFC').replaceAll('\\', '/').toLow
 const fixed = new Set(['.ai', '.git', '.codex', '.agents', 'node_modules', '.cache', '__pycache__']);
 const generated = ['build', 'dist', 'coverage'];
 
-function protectedPath(key) {
+export function protectedPath(key) {
   return key === 'handoff.md' || key.split('/').some(part =>
     fixed.has(part) || /^\.env(?:\.|$)/.test(part) || part.endsWith('.log'));
 }
@@ -22,7 +22,7 @@ function ruleKey(path) {
   return key;
 }
 
-function compile(config, hash) {
+export function compilePolicy(config, hash = null) {
   if (!config || typeof config !== 'object' || Array.isArray(config) ||
       Object.keys(config).some(key => !['include', 'exclude'].includes(key))) {
     throw new Error('File policy accepts only include and exclude.');
@@ -44,7 +44,7 @@ function compile(config, hash) {
   return { hash, rules, included };
 }
 
-export const defaultPolicy = compile({}, null);
+export const defaultPolicy = compilePolicy({});
 
 export function readPolicy(root) {
   const path = join(root, '.ai', 'file-policy.json');
@@ -58,7 +58,7 @@ export function readPolicy(root) {
   } catch {
     throw new Error('Invalid JSON in .ai/file-policy.json.');
   }
-  return compile(config, createHash('sha256').update(bytes).digest('hex'));
+  return compilePolicy(config, createHash('sha256').update(bytes).digest('hex'));
 }
 
 // Prefer the most specific rule. Protected paths always stay excluded.
